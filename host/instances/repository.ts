@@ -14,6 +14,7 @@ export const releaseProject = "morka-project";
 export const bundledKit = "morka-npm";
 export const preparedRelease = "morka-app-release";
 export const appIcon = "AppIcon.icns";
+export const customIconFile = "AppIcon.png";
 
 export function appsDirectory(appData: string) {
   return join(appData, "Morka Apps");
@@ -78,13 +79,13 @@ export async function repositoryProject(repository: string) {
   return project;
 }
 
-export async function materializeRepository(parent: string, spec: AppRelease, files: Files, kit: string, icon: Buffer) {
+export async function materializeRepository(parent: string, spec: AppRelease, files: Files, kit: string, icon: Buffer, customIcon?: Buffer) {
   const directory = await realpath(parent);
   const destination = join(directory, spec.name);
   if (await info(destination)) throw new Error(`A folder named “${spec.name}” already exists at that location.`);
   const staged = await mkdtemp(join(directory, ".morka-project-"));
   try {
-    await writeRepository(staged, spec, files, kit, icon);
+    await writeRepository(staged, spec, files, kit, icon, customIcon);
     if (process.platform === "win32") {
       await rename(staged, destination);
       return destination;
@@ -142,7 +143,7 @@ export function repositorySlug(name: string) {
   return name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-export async function writeRepository(directory: string, spec: AppRelease, files: Files, kit: string, icon: Buffer) {
+export async function writeRepository(directory: string, spec: AppRelease, files: Files, kit: string, icon: Buffer, customIcon?: Buffer) {
   const project = join(directory, "app");
   const config = join(directory, ".morka");
   const name = repositorySlug(spec.name) || `morka-app-${spec.id.slice(0, 8)}`;
@@ -189,5 +190,6 @@ ${localInstructions}`, "# Editing the app\n\nRead app/morka.project.json first. 
     applyFiles(project, new Map(), files),
     writeFile(join(config, "release.json"), jsonFile(spec)),
     writeFile(join(config, "icons", appIcon), icon),
+    customIcon && writeFile(join(config, "icons", customIconFile), customIcon),
   ]);
 }

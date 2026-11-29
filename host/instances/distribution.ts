@@ -10,7 +10,8 @@ import { applyFiles, info, snapshot } from "../project/files";
 import { bundleToolchain } from "../project/bundle-toolchain";
 import { compileProject, jsonFile } from "../project/project";
 import { AppPackages, sealArtifactDirectory, writableTree } from "../project/packages";
-import { appIcon, appsDirectory, bundledKit, preparedRelease, readRelease, releaseFile, releaseProject, repositoryFile, repositoryProject, type AppRelease } from "./repository";
+import { appIcon, customIconFile, appsDirectory, bundledKit, preparedRelease, readRelease, releaseFile, releaseProject, repositoryFile, repositoryProject, type AppRelease } from "./repository";
+import { icnsFromPng, readCustomIcon, readProjectIcns } from "./icon-files";
 import { desktopRuntimeFile, macProjectLaunchFile, desktopUpdateConfigFile, requireCompatibleDesktopRuntime, writeDesktopRuntime, type DesktopRuntime } from "./desktop-runtimes";
 import { checkStarterRuntime } from "./runtime-compatibility";
 
@@ -79,7 +80,7 @@ export async function prepareMacProjectExecutable(
       if (error.code !== "ENOENT") throw error;
       return undefined;
     }),
-    readFile(repositoryFile(repository, "icons", appIcon)).catch((error: NodeJS.ErrnoException) => {
+    readProjectIcns(repository).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
       return undefined;
     }),
@@ -175,7 +176,11 @@ async function prepareMacRelease(resources: string, release: MacRelease, toolcha
   await mkdir(seed);
   await applyFiles(seed, new Map(), project);
   await writeFile(join(resources, releaseFile), jsonFile(release.spec));
-  await copyFile(repositoryFile(release.repository, "icons", appIcon), join(resources, appIcon));
+  const customIcon = await readCustomIcon(release.repository);
+  if (customIcon) {
+    await writeFile(join(resources, customIconFile), customIcon);
+    await writeFile(join(resources, appIcon), icnsFromPng(customIcon));
+  } else await copyFile(repositoryFile(release.repository, "icons", appIcon), join(resources, appIcon));
   const manager = new AppPackages(release.packagesHome, toolchain);
   const prepared = await manager.prepare(project);
   const destination = join(resources, preparedRelease);

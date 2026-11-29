@@ -21,6 +21,9 @@
         <button type="button" id="clone-app" class="icon-button" aria-label="Clone" title="Clone" aria-haspopup="dialog" hidden>
           <span class="icon icon-clone" aria-hidden="true"></span>
         </button>
+        <button type="button" id="app-icon" class="icon-button" aria-label="App icon" title="App icon" aria-haspopup="dialog" aria-controls="app-icon-dialog" hidden>
+          <img alt="" width="22" height="22">
+        </button>
         <button type="button" id="runtime-retry" class="icon-button" aria-label="Retry starting app" title="Retry starting app" hidden>
           <span class="icon icon-play" aria-hidden="true"></span>
         </button>
@@ -89,10 +92,43 @@
     <h2 id="agent-setup-title">AI setup</h2>
     <p id="agent-setup-status" role="status" hidden></p>
     <ul id="agent-setup-accounts"></ul>
+    <details id="image-generator-setup" hidden>
+      <summary>Image generation</summary>
+      <p>Use an OpenAI API key to generate app icons. Requests use your API account.</p>
+      <form id="image-generator-form">
+        <label for="image-generator-key">OpenAI API key</label>
+        <input id="image-generator-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" required>
+        <p id="image-generator-status" role="status"></p>
+        <div class="setup-actions">
+          <button type="button" id="image-generator-remove" class="app-button" hidden>Remove key</button>
+          <button type="submit" class="app-button">Save key</button>
+        </div>
+      </form>
+    </details>
     <div class="setup-actions">
       <button type="button" id="agent-setup-reset" class="app-button" hidden>Reset app access</button>
       <button type="button" id="agent-setup-refresh" class="app-button">Check again</button>
       <form method="dialog"><button type="submit" class="app-button primary">Done</button></form>
+    </div>
+  </dialog>
+  <dialog id="app-icon-dialog" class="app-setup" aria-labelledby="app-icon-heading">
+    <h2 id="app-icon-heading">App icon</h2>
+    <div class="icon-previews">
+      <figure><img id="icon-current" alt="Current app icon"><figcaption>Current</figcaption></figure>
+      <figure id="icon-proposal" hidden><img alt="Proposed app icon"><figcaption>Preview</figcaption></figure>
+    </div>
+    <form id="icon-generate-form">
+      <label for="icon-prompt">Describe an icon</label>
+      <input id="icon-prompt" dir="auto" maxlength="2000" type="text" required>
+      <div class="setup-actions">
+        <button type="button" id="icon-import" class="app-button">Import PNG…</button>
+        <button type="submit" id="icon-generate" class="app-button">Generate</button>
+      </div>
+    </form>
+    <p id="icon-status" role="status"></p>
+    <div class="setup-actions">
+      <form method="dialog"><button type="submit" class="app-button">Done</button></form>
+      <button type="button" id="icon-apply" class="app-button primary" hidden>Use icon</button>
     </div>
   </dialog>
   <dialog id="shadows-dialog" class="app-setup shadows-dialog" aria-labelledby="shadows-heading">

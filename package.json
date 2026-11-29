@@ -25,7 +25,7 @@
     "start": "npm run build -- --portable && node packages/runtime/bin/morka.cjs launcher",
     "package:desktop": "npm run build && node scripts/releases/package-desktop.mjs",
     "package:mac": "npm run build && node scripts/package-mac.mts",
-    "test:apps": "node --test test/npm-apps.test.cjs test/draft-sync.test.cjs test/runtime-lifecycle.test.cjs test/branding.test.cjs test/portable.test.cjs test/desktop-updates.test.cjs",
+    "test:apps": "node --test test/npm-apps.test.cjs test/draft-sync.test.cjs test/runtime-lifecycle.test.cjs test/branding.test.cjs test/portable.test.cjs test/desktop-updates.test.cjs test/project-icons.test.cjs",
     "test:workflow": "node --test test/history.test.mjs test/versions.test.mjs test/desktop-release.test.mjs",
     "pretest": "npm run build",
     "test": "npm run test:apps",

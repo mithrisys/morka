@@ -3,6 +3,14 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 if (process.isMainFrame) {
   contextBridge.exposeInMainWorld("lab", {
     currentApp: (): Promise<string | undefined> => ipcRenderer.invoke("instance:current"),
+    currentIcon: (): Promise<string> => ipcRenderer.invoke("icon:current"),
+    importIcon: (): Promise<string | undefined> => ipcRenderer.invoke("icon:import"),
+    generateIcon: (prompt: string): Promise<string> => ipcRenderer.invoke("icon:generate", prompt),
+    cancelIconGeneration: (): Promise<void> => ipcRenderer.invoke("icon:cancel"),
+    previewIcon: (id: string): Promise<IconPreview> => ipcRenderer.invoke("icon:preview", id),
+    applyIcon: (id: string): Promise<AppliedIcon | undefined> => ipcRenderer.invoke("icon:apply", id),
+    imageGeneratorStatus: (): Promise<ImageGeneratorStatus> => ipcRenderer.invoke("image-generator:status"),
+    configureImageGenerator: (key: string | null): Promise<ImageGeneratorStatus> => ipcRenderer.invoke("image-generator:configure", key),
     installApp: (name: string): Promise<AppInstallResult | undefined> => ipcRenderer.invoke("instance:install", name),
     wakeProject: (kind: ProjectSourceKind, gitUrl?: string): Promise<{ error: string } | undefined> =>
       ipcRenderer.invoke("instance:wake", kind, gitUrl),

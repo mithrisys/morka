@@ -13,6 +13,8 @@ For a standard Morka Git repository, the draft root corresponds to `app/`. Edit 
 
 Use the app's Shadows panel to install or remove a Shadow. Direct package authoring to New Shadow or Open Shadow so it uses the independent package repository.
 
+For a desktop app icon request, use `generate_app_icon` if the host provides it. Otherwise direct the user to `/icon` in chat or **App icon** in the toolbar. The host previews and applies desktop icons through project branding. In-page icons and favicons belong in the editable draft.
+
 ## Build the first useful workflow
 
 Infer the user's intended outcome and choose one real task they can finish end to end. For a new notes app, that might mean write a note, extract commitments, correct one, save it and find it after reopening. Implement the requested scope. Pick reversible defaults yourself. Ask when an unresolved choice changes the outcome, ownership of data or an external effect. Treat explicitly requested technology, architecture, accessibility and persistence as acceptance criteria on later edits too.

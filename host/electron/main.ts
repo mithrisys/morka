@@ -16,17 +16,19 @@ import { importShadow, readShadow, type Shadow } from "../project/shadows";
 import { installedShadowDescription, planShadowRemoval } from "../project/shadow-effects";
 import { AgentRunner } from "../agent-actions/runner";
 import { ActionAccess } from "../agent-actions/access";
-import { ChatSessions } from "../agents/sessions";
+import { ChatSessions, iconCommand } from "../agents/sessions";
 import { AgentRegistry } from "../agents/registry";
-import { makeIcon, projectIcon, type AppInstance } from "../instances/macos";
+import { makeIcon, normalizeProjectIcon, projectIcon, type AppInstance } from "../instances/macos";
 import { currentDesktopRuntime, installDesktopApp, installRepository, launchDesktopApp, openInstalledProject,
-  projectRuntimeVersion, registerCurrentDesktopRuntime } from "../instances/desktop";
+  projectRuntimeVersion, refreshInstalledProjectIcon, refreshSharedMacIcon, registerCurrentDesktopRuntime } from "../instances/desktop";
 import { desktopProjectArgument, desktopAppId, readMacProjectLaunch, windowsProjectPidFile } from "../instances/desktop-runtimes";
 import { prepareMacProjectExecutable } from "../instances/distribution";
 import { legacyRuntimeApi, runtimeCompatibility, starterRuntime } from "../instances/runtime-compatibility";
 import { planRuntimeUpgrade, upgradeProjectRuntime, type RuntimeUpgradePlan } from "../instances/runtime-upgrades";
 import { importGitProject, importProjectArchive, projectArchiveExtensions, readProjectCheckout } from "../instances/project-import";
-import { appIcon, appName, appsDirectory, bundledKit, checkoutKey, materializeRepository, portableAppName, preparedRelease, readRelease, releaseFile, releaseProject, repositoryFile, repositoryProfileId, repositoryProject, type AppRelease } from "../instances/repository";
+import { appIcon, customIconFile, appName, appsDirectory, bundledKit, checkoutKey, materializeRepository, portableAppName, preparedRelease, readRelease, releaseFile, releaseProject, repositoryFile, repositoryProfileId, repositoryProject, type AppRelease } from "../instances/repository";
+import { maxIconBytes, ProjectIconCandidates, readCustomIcon } from "../instances/icon-files";
+import { ImageGenerator } from "./image-generator";
 import { containsPath, createShadowRepository, readShadowWorkspace, type ShadowWorkspace } from "../instances/shadow-repository";
 
 const titleBarStyle = process.platform === "darwin" ? "hiddenInset" : undefined;
@@ -42,7 +44,8 @@ function kitDirectory() {
 
 function registerInstaller(
   window: BrowserWindow, requireShell: (event: IpcMainInvokeEvent) => void, getFiles: () => Promise<Files>,
-  options: { source?: () => AppInstance; onInstalled?: (path: string, openError: string) => void; updating?: () => boolean } = {},
+  options: { source?: () => AppInstance; customIcon?: () => Promise<Buffer | undefined>;
+    onInstalled?: (path: string, openError: string) => void; updating?: () => boolean } = {},
 ) {
   let installing = false;
   ipcMain.handle("instance:install", async (event, rawName: unknown): Promise<AppInstallResult | undefined> => {
@@ -74,7 +77,7 @@ function registerInstaller(
       const spec: AppRelease = { version: 1, id: randomUUID(), name, iconColor,
         ...requirement,
         ...(source ? { clonedFrom: { id: source.id, revision: digest(files) } } : {}) };
-      const path = await materializeRepository(parent, spec, files, kitDirectory(), makeIcon(iconColor));
+      const path = await materializeRepository(parent, spec, files, kitDirectory(), makeIcon(iconColor), await options.customIcon?.());
       const openError = await installRepository(path, spec).then(() => "", error => String(error));
       if (options.onInstalled) setImmediate(options.onInstalled, path, openError);
       return { path, openError };
@@ -227,15 +230,22 @@ async function createWindow(instance: AppInstance, release?: AppRelease, sourceL
   let recoveredCheckout = Boolean(savedProject && (!checkout.project || digest(savedProject.files) !== digest(checkout.project.files)));
   const chatDirectory = join(dataDirectory, "codex", projectId);
   const chats = await ChatSessions.open(chatDirectory, projectDirectory, registry, repository);
+  const iconCandidates = new ProjectIconCandidates(join(dataDirectory, "icon-previews"));
+  const imageGenerator = new ImageGenerator(join(dataDirectory, "image-generator.key"));
+  const currentCustomIcon = () => repository ? readCustomIcon(repository) : release ? readPackagedIcon() : Promise.resolve(undefined);
+  const initialIcon = await currentCustomIcon().catch(error => { console.error(error); return undefined; });
   const window = new BrowserWindow({
     width: 1120, height: 730, minWidth: 720, minHeight: 460,
     title: instance.name, titleBarStyle,
-    icon: hasDesktopProjectShortcuts ? projectIcon(instance.iconColor) : undefined,
+    icon: hasDesktopProjectShortcuts ? projectIcon(instance.iconColor, initialIcon) : undefined,
     backgroundColor: "#f2f3f7",
     webPreferences: {
       preload: join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false,
     },
   });
+  if (process.platform === "darwin" && (initialIcon || app.isPackaged && !release)) {
+    app.dock?.setIcon(projectIcon(instance.iconColor, initialIcon));
+  }
   window.on("page-title-updated", event => event.preventDefault());
   const access = sourceLaunch ? new ActionAccess(join(dataDirectory, "agent-access", checkoutKey(repository ?? projectDirectory) + ".json")) : undefined;
   const agents = new AgentRunner(join(chatDirectory, "runs"), registry, access && (action => access.choose(action, async choices => {
@@ -348,11 +358,81 @@ async function createWindow(instance: AppInstance, release?: AppRelease, sourceL
     requireShell(event);
     return instance.name;
   });
+  const iconPreview = (bytes?: Buffer) => projectIcon(instance.iconColor, bytes).resize({ width: 256, height: 256 }).toDataURL();
+  const readIconInput = async (path: string) => {
+    const stat = await info(path);
+    if (!stat?.isFile() || stat.size > maxIconBytes) throw new Error("Choose a PNG file under 8 MB.");
+    return normalizeProjectIcon(await readFile(path));
+  };
+  let generatingIcon = false;
+  let panelGeneration: AbortController | undefined;
+  const generateIcon = async (prompt: unknown, reference: string | undefined, signal: AbortSignal) => {
+    if (generatingIcon) throw new Error("An app icon is already being generated.");
+    generatingIcon = true;
+    try {
+      const base = await currentCustomIcon();
+      const image = reference ? await readIconInput(await chats.attachments.path(reference)) : undefined;
+      const bytes = await imageGenerator.generate(prompt, image, signal);
+      signal.throwIfAborted();
+      return iconCandidates.save(normalizeProjectIcon(bytes), base);
+    } finally { generatingIcon = false; }
+  };
+  chats.setIconGenerator(generateIcon, async (prompt, reference, signal) => {
+    if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 2000) throw new Error("Describe the app icon in up to 2,000 characters.");
+    if (await imageGenerator.status() === "unconfigured") throw new Error("Set an OpenAI API key for image generation in AI setup.");
+    signal.throwIfAborted();
+    const choice = await dialog.showMessageBox(window, { type: "question", title: "Generate app icon",
+      message: "Generate this icon using your OpenAI API account?", detail: prompt,
+      buttons: ["Generate", "Cancel"], defaultId: 1, cancelId: 1 });
+    if (choice.response !== 0) throw new Error("Image generation was cancelled.");
+    signal.throwIfAborted();
+    return generateIcon(prompt, reference, signal);
+  });
+  ipcMain.handle("icon:current", async event => {
+    requireShell(event);
+    return iconPreview(await currentCustomIcon().catch(() => undefined));
+  });
+  ipcMain.handle("icon:import", async event => {
+    requireShell(event);
+    const choice = await dialog.showOpenDialog(window, { title: "Choose an app icon", properties: ["openFile"],
+      filters: [{ name: "PNG images", extensions: ["png"] }] });
+    if (!choice.canceled && choice.filePaths[0]) return iconCandidates.save(await readIconInput(choice.filePaths[0]), await currentCustomIcon());
+  });
+  ipcMain.handle("icon:generate", async (event, prompt: unknown) => {
+    requireShell(event);
+    if (panelGeneration) throw new Error("An app icon is already being generated.");
+    panelGeneration = new AbortController();
+    try { return await generateIcon(prompt, undefined, panelGeneration.signal); }
+    finally { panelGeneration = undefined; }
+  });
+  ipcMain.handle("icon:cancel", event => { requireShell(event); panelGeneration?.abort(); });
+  ipcMain.handle("icon:preview", async (event, id: unknown) => {
+    requireShell(event);
+    const bytes = await iconCandidates.read(id);
+    return { url: iconPreview(bytes), applied: Boolean((await currentCustomIcon())?.equals(bytes)) };
+  });
+  ipcMain.handle("icon:apply", async (event, id: unknown): Promise<AppliedIcon | undefined> => {
+    requireShell(event);
+    await iconCandidates.read(id);
+    if ((!repository && chats.running) || upgrade) throw new Error("Finish the current project change before applying an icon.");
+    if (!(await ensureEditable()) || !repository) return;
+    const bytes = await iconCandidates.apply(repository, id);
+    const image = projectIcon(instance.iconColor, bytes);
+    if (process.platform === "darwin") app.dock?.setIcon(image);
+    else window.setIcon(image);
+    const desktopNotice = await refreshInstalledProjectIcon(repository, instance, bytes).catch(error => {
+      console.error(error);
+      return "The icon was saved. Reinstall the project shortcut to refresh its icon.";
+    });
+    return { url: iconPreview(bytes), desktopNotice };
+  });
+  ipcMain.handle("image-generator:status", event => { requireShell(event); return imageGenerator.status(); });
+  ipcMain.handle("image-generator:configure", (event, key: unknown) => { requireShell(event); return imageGenerator.configure(key); });
   registerInstaller(window, requireShell, async () => {
     if (upgrade) throw new Error("Finish the runtime upgrade before cloning the app.");
     if (activeAgentCount) throw new Error("Wait for the agent to finish before cloning this app.");
     return managed.sourceFiles ?? snapshot(projectDirectory);
-  }, { source: () => ({ ...instance, projectDirectory, repositoryDirectory: repository }) });
+  }, { source: () => ({ ...instance, projectDirectory, repositoryDirectory: repository }), customIcon: currentCustomIcon });
 
   let creatingWorkspace: Promise<boolean> | undefined;
   async function ensureEditable() {
@@ -374,7 +454,7 @@ async function createWindow(instance: AppInstance, release?: AppRelease, sourceL
     operation = true;
     try {
       const icon = await readFile(join(process.resourcesPath, appIcon));
-      const directory = await materializeRepository(parent, spec, project.files, join(process.resourcesPath, bundledKit), icon);
+      const directory = await materializeRepository(parent, spec, project.files, join(process.resourcesPath, bundledKit), icon, await readPackagedIcon());
       const editable = await repositoryProject(directory);
       await livePreview.prepare();
       await managed.stop();
@@ -708,7 +788,7 @@ async function createWindow(instance: AppInstance, release?: AppRelease, sourceL
       if (!scope.workspace) {
         if (upgrade) throw new Error("Finish the runtime upgrade before making other app changes.");
         if (removingShadow) throw new Error("Finish reviewing the Shadow removal first.");
-        if (!(await ensureEditable())) return { stopped: true };
+        if ((shadowRef !== undefined || !iconCommand.test(message.trim())) && !(await ensureEditable())) return { stopped: true };
       }
       const options = agent as Partial<AgentSelection> | undefined;
       const selection: AgentSelection = {
@@ -749,16 +829,24 @@ async function createWindow(instance: AppInstance, release?: AppRelease, sourceL
     });
   });
   window.once("closed", () => {
+    panelGeneration?.abort();
     for (const editor of editors.values()) if (!editor.window.isDestroyed()) editor.window.destroy();
     chats.close();
     agents.close();
     registry.close();
-    for (const channel of ["instance:current", "canvas:current", "runtime:state", "runtime:retry", "shadow:import", "shadow:list", "shadow:remove", "shadow:new", "shadow:open", "addon:invoke", "chat:target", "chat:list", "chat:new", "chat:open", "chat:providers", "chat:agent-options", "chat:send", "chat:stop", "agent:activity", "agent:setup", "agent:clear-access"]) {
+    for (const channel of ["instance:current", "icon:current", "icon:import", "icon:generate", "icon:cancel", "icon:preview", "icon:apply", "image-generator:status", "image-generator:configure", "canvas:current", "runtime:state", "runtime:retry", "shadow:import", "shadow:list", "shadow:remove", "shadow:new", "shadow:open", "addon:invoke", "chat:target", "chat:list", "chat:new", "chat:open", "chat:providers", "chat:agent-options", "chat:send", "chat:stop", "agent:activity", "agent:setup", "agent:clear-access"]) {
       ipcMain.removeHandler(channel);
     }
   });
   await window.loadFile(index);
   if (!closing) void (upgrade ? runUpgrade() : syncRuntime());
+}
+
+function readPackagedIcon() {
+  return readFile(join(process.resourcesPath, customIconFile)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
 }
 
 async function start() {
@@ -787,6 +875,9 @@ async function start() {
       }
       const active = await registerCurrentDesktopRuntime();
       const selected = active ?? runtime;
+      if (macBundle && await realpath(process.execPath) === selected.executable) {
+        await refreshSharedMacIcon(npmRepository, checkout, selected).catch(console.error);
+      }
       const executable = macBundle
         ? await prepareMacProjectExecutable(selected, app.getPath("appData"), npmRepository, checkout)
         : selected.executable;
@@ -868,7 +959,6 @@ async function start() {
       if (confirmation.response !== 0) { app.quit(); return; }
       if (!upgrade) throw new Error("This version of Morka does not include an upgrade path for this project. The project and its data are unchanged.");
     }
-    if (macBundle && desktopProject) app.dock?.setIcon(projectIcon(instance.iconColor));
     await createWindow(instance, release, Boolean(npmRepository && !release), upgrade);
   } else {
     app.dock?.setIcon(join(__dirname, "../branding/morka-icon.png"));

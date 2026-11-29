@@ -1,0 +1,32 @@
+const assert = require("node:assert/strict");
+const { mkdtemp, readFile, rm, writeFile, mkdir } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { test } = require("node:test");
+
+test("icon candidates stay private until applied and cannot overwrite a newer icon", async t => {
+  const { ProjectIconCandidates, customIconPath, icnsFromPng } = require("../dist/instances/icon-files.js");
+  const directory = await mkdtemp(join(tmpdir(), "morka-project-icons-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const checkout = join(directory, "checkout");
+  const profile = join(directory, "profile");
+  await mkdir(join(checkout, "app"), { recursive: true });
+  await writeFile(join(checkout, "app", "server.mjs"), "original source");
+  const png = await readFile(join(__dirname, "../host/branding/generated-app-icon.png"));
+  const candidates = new ProjectIconCandidates(profile);
+  const first = await candidates.save(png, undefined);
+  const stale = await candidates.save(png, undefined);
+  const path = join(checkout, customIconPath);
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+  const reopened = new ProjectIconCandidates(profile);
+  assert.deepEqual(await reopened.read(first), png);
+  await reopened.apply(checkout, first);
+  assert.deepEqual(await readFile(path), png);
+  assert.equal(await readFile(join(checkout, "app", "server.mjs"), "utf8"), "original source");
+  await assert.rejects(reopened.apply(checkout, stale), /icon changed/i);
+  await assert.rejects(reopened.apply(checkout, "../outside"), /invalid icon/i);
+  const icns = icnsFromPng(png);
+  assert.equal(icns.toString("ascii", 0, 4), "icns");
+  assert.equal(icns.toString("ascii", 8, 12), "ic10");
+  assert.deepEqual(icns.subarray(16), png);
+});

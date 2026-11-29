@@ -33,6 +33,7 @@ type ActiveTurn = {
   onMessage: (message: ChatMessage, append?: boolean) => void;
   finish: (result: Turn | Error) => void;
   stopRequested?: boolean;
+  generateProjectIcon?: AgentPrompt["generateProjectIcon"];
   items: Map<string, ThreadItem>;
 };
 type EffectiveConfig = {
@@ -180,13 +181,21 @@ export class CodexClient {
     try { message = JSON.parse(line); } catch { return; }
     if (message.id !== undefined) {
       if (message.method) {
-        const call = message.params as { threadId?: string; turnId?: string; tool?: string; arguments?: { name?: unknown } } | undefined;
+        const call = message.params as { threadId?: string; turnId?: string; tool?: string; arguments?: { name?: unknown; prompt?: unknown } } | undefined;
         if (message.method === "item/tool/call" && !this.runtime && this.active && call?.threadId === this.active.threadId &&
-          call.turnId === this.active.id && call.tool === "read_morka_guide") {
+          call.turnId === this.active.id) {
           const id = message.id;
           const respond = (success: boolean, text: string) => this.write({ id, result: { success, contentItems: [{ type: "inputText", text }] } });
-          void readGuide(this.skillsRoot, call.arguments?.name).then(text => respond(true, text), () => respond(false, "Unknown or unavailable editing guide."));
-          return;
+          if (call.tool === "read_morka_guide") {
+            void readGuide(this.skillsRoot, call.arguments?.name).then(text => respond(true, text), () => respond(false, "Unknown or unavailable editing guide."));
+            return;
+          }
+          if (call.tool === "generate_app_icon" && this.active.generateProjectIcon) {
+            void this.active.generateProjectIcon(call.arguments?.prompt).then(
+              () => respond(true, "The app icon is ready for the user to preview and apply in Morka chat."),
+              error => respond(false, error instanceof Error ? error.message : "Image generation failed."));
+            return;
+          }
         }
         this.write({ id: message.id, error: { code: -32601, message: "Unsupported client request." } });
       } else if (typeof message.id === "number") {
@@ -244,18 +253,24 @@ export class CodexClient {
     this.active?.finish(error);
   }
 
-  async start(cwd: string, ephemeral = false, appGuides = false) {
+  async start(cwd: string, ephemeral = false, appGuides = false, appIcon = false) {
     await this.verifyPolicy(cwd);
-    return this.startThread(cwd, ephemeral, appGuides);
+    return this.startThread(cwd, ephemeral, appGuides, appIcon);
   }
 
-  private async startThread(cwd: string, ephemeral: boolean, appGuides = false) {
+  private async startThread(cwd: string, ephemeral: boolean, appGuides = false, appIcon = false) {
+    const dynamicTools = [];
+    if (appGuides) dynamicTools.push({ type: "function", name: "read_morka_guide",
+      description: "Read a Morka app-authoring guide when it applies to the current edit.",
+      inputSchema: { type: "object", properties: { name: { type: "string", enum: guideNames } }, required: ["name"], additionalProperties: false },
+    });
+    if (appIcon) dynamicTools.push({ type: "function", name: "generate_app_icon",
+      description: "Generate a desktop icon preview for this app when the user asks for one. Morka asks the user to approve generation and separately offers to apply the icon.",
+      inputSchema: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"], additionalProperties: false },
+    });
     const { thread } = await this.request<{ thread: { id: string; ephemeral: boolean } }>("thread/start", {
       cwd, ephemeral, sandbox: "read-only", approvalPolicy: "never",
-      ...(appGuides ? { dynamicTools: [{ type: "function", name: "read_morka_guide",
-        description: "Read a Morka app-authoring guide when it applies to the current edit.",
-        inputSchema: { type: "object", properties: { name: { type: "string", enum: guideNames } }, required: ["name"], additionalProperties: false },
-      }] } : {}),
+      ...(dynamicTools.length ? { dynamicTools } : {}),
     });
     if (Boolean(thread.ephemeral) !== ephemeral) throw new Error("Codex returned an unexpected session type.");
     this.loaded.add(thread.id);
@@ -292,6 +307,9 @@ export class CodexClient {
       projectInstructions(project),
       "Use apply_patch for changes.",
       ...(project.target === "app" && !skills.includes("morka-runtime") ? ["Use read_morka_guide to read a relevant named editing guide on demand."] : []),
+      ...(project.target === "app" ? [turn.generateProjectIcon
+        ? "For requests to generate the desktop app icon, use generate_app_icon and let Morka show its preview."
+        : "For requests to generate the desktop app icon, direct the user to /icon in Morka chat."] : []),
       ...await readEditingSkills(skills, this.skillsRoot, "`apply_patch`"),
     ].join("\n\n");
     return this.performTurn(threadId, {
@@ -308,7 +326,7 @@ export class CodexClient {
       },
       sandboxPolicy: { type: "workspaceWrite", writableRoots: [cwd], networkAccess: false,
         excludeTmpdirEnvVar: true, excludeSlashTmp: true },
-    }, onMessage, signal, storeThread);
+    }, onMessage, signal, storeThread, turn.generateProjectIcon);
   }
 
   private async skillInputs(cwd: string, root: string, names: string[]) {
@@ -349,11 +367,11 @@ export class CodexClient {
   }
 
   private async performTurn(threadId: string, params: object, onMessage: ActiveTurn["onMessage"],
-    signal: AbortSignal, storeThread?: () => Promise<void>) {
+    signal: AbortSignal, storeThread?: () => Promise<void>, generateProjectIcon?: AgentPrompt["generateProjectIcon"]) {
     signal.throwIfAborted();
     let finish!: ActiveTurn["finish"];
     const completed = new Promise<Turn | Error>((resolve) => { finish = resolve; });
-    const active: ActiveTurn = { threadId, onMessage, finish, items: new Map() };
+    const active: ActiveTurn = { threadId, onMessage, finish, items: new Map(), generateProjectIcon };
     this.active = active;
     const stop = () => { void this.stop(threadId).catch(finish); };
     signal.addEventListener("abort", stop, { once: true });
@@ -411,7 +429,7 @@ export class CodexConnection implements AgentConnection {
 
   async prompt(turn: AgentPrompt) {
     const client = this.connect();
-    const id = turn.sessionId ?? await client.start(turn.cwd, this.ephemeral, turn.project.target === "app");
+    const id = turn.sessionId ?? await client.start(turn.cwd, this.ephemeral, turn.project.target === "app", Boolean(turn.generateProjectIcon));
     const result = await client.send(id, turn, turn.sessionId ? undefined : () => turn.storeSession(id));
     if (result.status === "interrupted" || turn.signal.aborted) return "interrupted";
     if (result.status !== "completed") throw new Error(result.error?.message ?? "The Codex turn did not complete.");

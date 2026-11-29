@@ -39,6 +39,7 @@ async function testSharedInstall(root, support, source) {
   const { writeDesktopRuntime } = require("../dist/instances/desktop-runtimes.js");
   const { materializeRepository, readRelease, repositoryFile, repositoryProfileId } = require("../dist/instances/repository.js");
   const { makeIcon } = require("../dist/instances/macos.js");
+  const { customIconPath, icnsFromPng } = require("../dist/instances/icon-files.js");
   const { writableTree } = require("../dist/project/packages.js");
   const kit = join(root, "dist/npm");
   const host = join(temporary, "Morka.app");
@@ -254,11 +255,16 @@ async function testSharedInstall(root, support, source) {
     process.kill(project.pid, "SIGTERM");
     await waitFor(() => assert.rejects(lstat(join(project.profile, "SingletonSocket")), { code: "ENOENT" }));
     project.pid = undefined;
+    const customIcon = await readFile(join(root, "dist/branding/generated-app-icon.png"));
+    await writeFile(join(project.repository, customIconPath), customIcon);
     await rm(project.receipt);
     await run("/usr/bin/open", [project.bundle]);
     const started = await waitFor(async () => JSON.parse(await readFile(project.receipt, "utf8")));
     project.pid = started.pid;
     const runningResources = resolve(started.executable, "../../Resources");
+    assert.deepEqual(await readFile(join(project.bundle, "Contents/Resources/AppIcon.icns")), icnsFromPng(customIcon));
+    assert.deepEqual(await readFile(join(runningResources, "AppIcon.icns")), icnsFromPng(customIcon));
+    execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", project.bundle]);
     assert.deepEqual(JSON.parse(await readFile(join(runningResources, "morka-project-launch.json"), "utf8")), {
       repository: project.repository, runtimeResources: nextResources,
     });

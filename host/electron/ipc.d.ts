@@ -8,7 +8,7 @@ type ChatActivity = {
 };
 type ChatMessage = {
   id: string; role: "user" | "assistant" | "activity"; text: string; providerId?: string; providerName?: string;
-  turnId?: string; attachments?: ChatAttachment[]; activity?: ChatActivity;
+  turnId?: string; attachments?: ChatAttachment[]; activity?: ChatActivity; iconCandidate?: string;
 };
 type ChatEvent = { chatId: string; message: ChatMessage; append?: boolean };
 type AgentChoice = { id: string; name: string };
@@ -29,6 +29,9 @@ type AddonRequest =
 type AddonResult = { value?: unknown; error?: string };
 type AppInstallResult = { path: string; openError: string } | { error: string };
 type ProjectSourceKind = "folder" | "archive" | "git";
+type ImageGeneratorStatus = "unconfigured" | "saved" | "session";
+type IconPreview = { url: string; applied: boolean };
+type AppliedIcon = { url: string; desktopNotice?: string };
 type DesktopUpdateState = { status: "idle" | "checking" | "current" }
   | { status: "available"; version: string; detail?: string }
   | { status: "downloading"; version: string; percent?: number }
@@ -38,6 +41,14 @@ type DesktopUpdateState = { status: "idle" | "checking" | "current" }
 interface Window {
   lab: {
     currentApp(): Promise<string | undefined>;
+    currentIcon(): Promise<string>;
+    importIcon(): Promise<string | undefined>;
+    generateIcon(prompt: string): Promise<string>;
+    cancelIconGeneration(): Promise<void>;
+    previewIcon(id: string): Promise<IconPreview>;
+    applyIcon(id: string): Promise<AppliedIcon | undefined>;
+    imageGeneratorStatus(): Promise<ImageGeneratorStatus>;
+    configureImageGenerator(key: string | null): Promise<ImageGeneratorStatus>;
     installApp(name: string): Promise<AppInstallResult | undefined>;
     wakeProject(kind: ProjectSourceKind, gitUrl?: string): Promise<{ error: string } | undefined>;
     desktopUpdateState(): Promise<DesktopUpdateState | undefined>;

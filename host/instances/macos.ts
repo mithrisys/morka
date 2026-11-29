@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { nativeImage } from "electron";
 import type { AppRelease } from "./repository";
+import { iconChunk, iconSize, pngDimensions } from "./icon-files";
 
 const iconColors = [
   [84, 2, 198],   // Violet
@@ -18,14 +19,11 @@ export type AppInstance = AppRelease & {
   repositoryDirectory?: string;
 };
 
-function iconChunk(type: string, data: Buffer) {
-  const header = Buffer.alloc(8);
-  header.write(type, 0, "ascii");
-  header.writeUInt32BE(data.length + header.length, 4);
-  return Buffer.concat([header, data]);
-}
-
-export function projectIcon(color: number) {
+export function projectIcon(color: number, custom?: Buffer) {
+  if (custom) {
+    const icon = nativeImage.createFromBuffer(custom);
+    if (!icon.isEmpty()) return icon;
+  }
   let icon = nativeImage.createFromPath(join(__dirname, "../branding/generated-app-icon.png"));
   if (icon.isEmpty()) throw new Error("The generated app icon is missing.");
 
@@ -47,6 +45,23 @@ export function projectIcon(color: number) {
   }
 
   return icon;
+}
+
+export function normalizeProjectIcon(bytes: Buffer) {
+  const { width, height } = pngDimensions(bytes);
+  const image = nativeImage.createFromBuffer(bytes);
+  if (image.isEmpty()) throw new Error("Morka could not open this PNG image.");
+  const ratio = iconSize / Math.max(width, height);
+  const w = Math.max(1, Math.round(width * ratio)), h = Math.max(1, Math.round(height * ratio));
+  const resized = image.resize({ width: w, height: h, quality: "best" });
+  if (w === h) return resized.toPNG();
+  const source = resized.toBitmap();
+  const square = Buffer.alloc(iconSize * iconSize * 4);
+  const x = Math.floor((iconSize - w) / 2), y = Math.floor((iconSize - h) / 2);
+  for (let row = 0; row < h; row++) {
+    source.copy(square, ((y + row) * iconSize + x) * 4, row * w * 4, (row + 1) * w * 4);
+  }
+  return nativeImage.createFromBitmap(square, { width: iconSize, height: iconSize }).toPNG();
 }
 
 export function makeIcon(color: number) {

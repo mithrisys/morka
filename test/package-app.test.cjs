@@ -7,6 +7,7 @@ const {spawnSync}=require('node:child_process');
 const {createRequire}=require('node:module');
 const {AppPackages,writableTree}=require('../dist/project/packages.js');
 const {buildMacBundle}=require('../dist/instances/distribution.js');
+const {icnsFromPng}=require('../dist/instances/icon-files.js');
 const {readDesktopRuntime,registerDesktopRuntime}=require('../dist/instances/desktop-runtimes.js');
 const {snapshot}=require('../dist/project/files.js');
 
@@ -30,6 +31,8 @@ const {snapshot}=require('../dist/project/files.js');
     await mkdir(join(repository,'.morka/icons'),{recursive:true});
     for(const [path,data] of artifact.source){await mkdir(dirname(join(repository,'app',path)),{recursive:true});await writeFile(join(repository,'app',path),data);}
     await copyFile(join(root,'dist/branding/Morka.icns'),join(repository,'.morka/icons/AppIcon.icns'));
+    const icon=await readFile(join(root,'dist/branding/generated-app-icon.png'));
+    await writeFile(join(repository,'.morka/icons/AppIcon.png'),icon);
     const kit=join(root,'dist/npm');
     const host=join(temporary,'Morka.app');
     await buildMacBundle(root,host,kit);
@@ -50,6 +53,8 @@ const {snapshot}=require('../dist/project/files.js');
     assert.equal(command.status,0,command.error?.message ?? command.stderr);
     const bundle=join(repository,'dist',`${spec.name}.app`);
     const resources=join(bundle,'Contents/Resources');
+    assert.deepEqual(await readFile(join(resources,'AppIcon.png')),icon);
+    assert.deepEqual(await readFile(join(resources,'AppIcon.icns')),icnsFromPng(icon));
     const toolkit=join(resources,'app/dist/toolchain');
     const executable=join(toolkit,'bin/node');
     assert.equal(await readFile(join(toolkit,'toolchain.json'),'utf8'),

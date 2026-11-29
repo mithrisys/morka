@@ -14,7 +14,7 @@ async function run() {
       env.MORKA_LOCAL_NODE = process.execPath;
       env.MORKA_LOCAL_NPM = await npmEntry(process.execPath, process.env.npm_execpath);
     }
-    for (const suite of ["launcher-electron.test.cjs", "app-window-electron.test.cjs", "live-preview-electron.test.cjs", "scenario-review-electron.test.cjs"]) {
+    for (const suite of ["launcher-electron.test.cjs", "project-icons-electron.test.cjs", "app-window-electron.test.cjs", "live-preview-electron.test.cjs", "scenario-review-electron.test.cjs"]) {
       execFileSync(electron, [join(__dirname, suite)], {
         env,
         stdio: "inherit",

@@ -19,7 +19,7 @@ async function harness(initial, options = {}) {
   const handlers = new Map();
   const messages = [];
   const chats = {
-    close() {}, setPreviewReviewer() {}, setProjectPreparer() {}, setShadowLoader() {},
+    close() {}, setPreviewReviewer() {}, setProjectPreparer() {}, setShadowLoader() {}, setIconGenerator() {},
     setProjectActivator(activate) { this.activate = activate; },
     async send() {
       await this.activate(current, async () => async () => {}, new AbortController().signal);
@@ -68,6 +68,8 @@ async function harness(initial, options = {}) {
       dialog: { showMessageBox() { throw Error("Unexpected execution confirmation"); } } },
     "node:fs/promises": { realpath: async value => value, readFile: async () => "" },
     "../instances/macos": { projectIcon: () => ({}) },
+    "../instances/icon-files": require("../dist/instances/icon-files.js"),
+    "./image-generator": require("../dist/electron/image-generator.js"),
     "../instances/repository": require("../dist/instances/repository.js"),
     "../project/files": { entryFile: "morka.project.json", digest: require("../dist/project/files.js").digest,
       info: async path => options.saved && path.endsWith("active.json") ? { isFile: () => true } : undefined, snapshot: async () => current },
@@ -78,7 +80,7 @@ async function harness(initial, options = {}) {
     "../project/live-preview": { LivePreview },
     "../project/managed-runtime": { ManagedRuntime: Managed },
     "../agents/registry": { AgentRegistry: { open: async () => ({ close() {} }) } },
-    "../agents/sessions": { ChatSessions: { open: async () => chats } },
+    "../agents/sessions": { ...require("../dist/agents/sessions.js"), ChatSessions: { open: async () => chats } },
     "../agent-actions/runner": { AgentRunner: class { close() {} async run(project, action, input) {
       return { action, input, revision: project.revision };
     } } },

@@ -12,6 +12,14 @@ The installed desktop app creates a lightweight launcher in `~/Applications` on 
 
 The editable app source and `morka.project.json` live in `app/`. Declare app dependencies in `app/package.json` and commit `app/package-lock.json`. The repository root holds the npm launcher, project README, release settings, and Git metadata. Commit the source, lockfiles, and `.morka/` when sharing an app.
 
+### Change the desktop app icon
+
+Select **App icon** in the workspace toolbar to import a PNG and preview it. Choose **Use icon** to apply the preview. Morka fits the image inside a square with transparent padding and saves the result in `.morka/icons/AppIcon.png`. The file travels with the project and is included in new macOS exports.
+
+To generate an icon, open **AI setup → Image generation** and add an OpenAI API key for this app. Morka uses your operating system’s credential storage when available. The setup panel tells you when a key lasts only for the current session. Enter a description in **App icon** or send `/icon a violet circle on a cream background` in chat. You can attach one PNG as a reference to `/icon`. New Codex chats can also request an icon through the host tool and ask for approval before sending the request to OpenAI. Select **Use icon** on the resulting card to apply it.
+
+The app stays open when you apply its icon. On macOS, reopen an installed project to refresh its Finder icon. Projects installed from an npm checkout can refresh their Applications icon with `npm run install:app` while the app is closed.
+
 With Node.js 24 or newer and npm, run these commands from the app repository root.
 
 ```sh

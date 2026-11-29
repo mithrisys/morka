@@ -6,15 +6,16 @@ import { promisify } from "node:util";
 import { app, shell } from "electron";
 import { promises as nativeFs } from "original-fs";
 import { writeTextAtomically } from "../app-runtime/text-file";
-import { info } from "../project/files";
+import { applyFiles, info } from "../project/files";
 import { bundledToolchain } from "../project/toolchain";
 import { setBundleIdentity, signBundle } from "./distribution";
 import { projectIcon } from "./macos";
+import { iconRevision, readCustomIcon, readProjectIcns } from "./icon-files";
 import { appIcon, appsDirectory, portableAppName, repositoryFile, repositoryProfileId, type AppRelease } from "./repository";
 import { activeRuntimeFile, desktopProjectArgument, isProjectRunning, newestDesktopRuntime, readDesktopRuntime, readMacProjectLaunch, registerDesktopRuntime,
   updateActiveDesktopRuntime, type DesktopRuntime } from "./desktop-runtimes";
 
-type ProjectLaunchConfig = { repository: string; profile: string };
+type ProjectLaunchConfig = { repository: string; profile: string; iconRevision?: string };
 type LaunchConfig = ProjectLaunchConfig & {
   node: string; npm: string; electron: string; bundledNode: boolean; toolchainRevision?: string;
 };
@@ -156,7 +157,7 @@ async function installMacApp(name: string, config: LaunchConfig, library: string
     const resources = join(bundle, macResources);
     await nativeFs.rm(join(resources, "default_app.asar"), { force: true });
     await writeBootstrap(join(bundle, macAppResources), name, config);
-    await copyFile(repositoryFile(config.repository, "icons", appIcon), join(resources, appIcon));
+    await writeFile(join(resources, appIcon), await readProjectIcns(config.repository));
     if (toolchain) {
       await cp(toolchain, join(bundle, macAppResources, "toolchain"),
         { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
@@ -169,12 +170,13 @@ async function installMacApp(name: string, config: LaunchConfig, library: string
   });
 }
 
-async function installSharedMacProject(repository: string, spec: AppRelease, runtime?: DesktopRuntime) {
+async function installSharedMacProject(repository: string, spec: AppRelease, runtime?: DesktopRuntime, open = true) {
   const name = portableAppName(spec.name);
   const library = appsDirectory(app.getPath("appData"));
   const config: SharedMacLaunchConfig = {
     repository, profile: repositoryProfileId(spec, repository),
     host: resolve(runtime?.resources ?? process.resourcesPath, "../.."),
+    iconRevision: iconRevision(await readCustomIcon(repository)),
     ...(runtime ? { activeRuntime: activeRuntimeFile(library) } : {}),
   };
   const bundle = await installMacBundle(name, config, library, macResources, macLauncherBinary, async bundle => {
@@ -184,7 +186,7 @@ async function installSharedMacProject(repository: string, spec: AppRelease, run
     await Promise.all([mkdir(resources, { recursive: true }), mkdir(dirname(executable), { recursive: true })]);
     await Promise.all([
       copyFile(sharedMacLauncher(runtime), executable),
-      copyFile(repositoryFile(repository, "icons", appIcon), join(resources, appIcon)),
+      readProjectIcns(repository).then(icon => writeFile(join(resources, appIcon), icon)),
       writeTextAtomically(join(resources, launchFile), JSON.stringify(config)),
       writeFile(plist, JSON.stringify({
         CFBundleName: name, CFBundleDisplayName: name, CFBundleIconFile: appIcon,
@@ -196,7 +198,17 @@ async function installSharedMacProject(repository: string, spec: AppRelease, run
     await promisify(execFile)("/usr/bin/plutil", ["-convert", "xml1", plist]);
     await signBundle(bundle);
   });
-  await launchMacApp(bundle);
+  if (open) await launchMacApp(bundle);
+}
+
+export async function refreshSharedMacIcon(repository: string, spec: AppRelease, runtime: DesktopRuntime) {
+  const bundle = macApplication(spec.name);
+  const config = await launchConfig(join(bundle, macResources));
+  if (config?.repository !== repository || config.profile !== repositoryProfileId(spec, repository) ||
+    await isProjectRunning(appsDirectory(app.getPath("appData")), config.profile)) return;
+  if (config.iconRevision !== iconRevision(await readCustomIcon(repository))) {
+    await installSharedMacProject(repository, spec, runtime, false);
+  }
 }
 
 function iconFile(png: Buffer) {
@@ -210,12 +222,52 @@ function iconFile(png: Buffer) {
   return Buffer.concat([header, png]);
 }
 
-async function writeProjectIcon(directory: string, spec: AppRelease) {
-  const png = projectIcon(spec.iconColor).resize({ width: 256, height: 256 }).toPNG();
+function projectIconPath(directory: string, custom?: Buffer) {
+  const revision = iconRevision(custom);
+  return join(directory, `icon${revision ? `-${revision}` : ""}.${process.platform === "win32" ? "ico" : "png"}`);
+}
+
+async function writeProjectIcon(directory: string, spec: AppRelease, repository: string, custom?: Buffer) {
+  custom ??= await readCustomIcon(repository);
+  const png = projectIcon(spec.iconColor, custom).resize({ width: 256, height: 256 }).toPNG();
   const windows = process.platform === "win32";
-  const icon = join(directory, windows ? "icon.ico" : "icon.png");
-  await writeFile(icon, windows ? iconFile(png) : png);
+  const icon = projectIconPath(directory, custom);
+  if (custom) {
+    const current = await readFile(icon).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    await applyFiles(directory, current ? new Map([[basename(icon), current]]) : new Map(),
+      new Map([[basename(icon), windows ? iconFile(png) : png]]));
+  } else await writeFile(icon, windows ? iconFile(png) : png);
   return icon;
+}
+
+export async function refreshInstalledProjectIcon(repository: string, spec: AppRelease, custom: Buffer) {
+  const library = appsDirectory(app.getPath("appData"));
+  const profile = repositoryProfileId(spec, repository);
+  const directory = join(library, "desktop", profile);
+  const argument = desktopProjectArgument + repository;
+  if (process.platform === "darwin") {
+    const bundle = macApplication(spec.name);
+    const shared = await launchConfig(join(bundle, macResources));
+    if (shared?.repository === repository && shared.profile === profile) return "The Finder icon will refresh the next time you open this app.";
+    const legacy = await launchConfig(join(bundle, macAppResources));
+    if (legacy?.repository === repository && legacy.profile === profile) return "Run npm run install:app from the project to refresh its Applications icon.";
+  } else if (process.platform === "win32") {
+    const path = windowsShortcutPath(spec.name);
+    if (!(await info(path))?.isFile()) return;
+    const existing = shell.readShortcutLink(path);
+    if (![windowsRuntimeShortcut(library, argument).args, `"${argument}"`, `"${directory}"`].includes(existing.args ?? "")) return;
+    const icon = await writeProjectIcon(directory, spec, repository, custom);
+    await writeWindowsShortcut(directory, spec.name, existing.args!, existing.cwd ?? repository, icon, existing.target);
+  } else if (process.platform === "linux") {
+    const path = linuxShortcutPath(profile);
+    if (!(await info(path))?.isFile()) return;
+    const entry = await readFile(path, "utf8");
+    const icon = await writeProjectIcon(directory, spec, repository, custom);
+    await writeTextAtomically(path, entry.replace(/^Icon=.*$/m, `Icon=${desktopValue(icon)}`));
+  }
 }
 
 async function writeWindowsShortcut(directory: string, name: string, args: string, cwd: string, icon: string,
@@ -271,7 +323,7 @@ async function installWindowsProject(repository: string, spec: AppRelease, runti
   const library = appsDirectory(app.getPath("appData"));
   const directory = join(library, "desktop", repositoryProfileId(spec, repository));
   await mkdir(directory, { recursive: true });
-  const icon = await writeProjectIcon(directory, spec);
+  const icon = await writeProjectIcon(directory, spec, repository);
   const argument = desktopProjectArgument + repository;
   const cwd = runtime?.appDirectory ?? app.getAppPath();
   const shortcut = runtime ? windowsRuntimeShortcut(library, argument) : { target: process.execPath, args: `"${argument}"` };
@@ -352,7 +404,7 @@ export async function openInstalledProject(repository: string, spec: AppRelease)
     if (shortcut.args !== expected.args || shortcut.target?.toLowerCase() !== expected.target.toLowerCase()) return false;
   } else if (process.platform === "linux") {
     const entry = await readFile(linuxShortcutPath(profile), "utf8").catch(() => undefined);
-    if (entry !== desktopEntry(spec.name, executable, argument, join(directory, "icon.png"), runtime && activeRuntimeFile(library))) return false;
+    if (entry !== desktopEntry(spec.name, executable, argument, projectIconPath(directory, await readCustomIcon(repository)), runtime && activeRuntimeFile(library))) return false;
   } else return false;
   await launchDesktopApp([argument], fromHost ? runtime?.appDirectory ?? app.getAppPath() : repository, executable);
   return true;
@@ -387,7 +439,7 @@ async function installPackagedLinuxProject(repository: string, spec: AppRelease,
   const profile = repositoryProfileId(spec, repository);
   const directory = join(library, "desktop", profile);
   await mkdir(directory, { recursive: true });
-  const icon = await writeProjectIcon(directory, spec);
+  const icon = await writeProjectIcon(directory, spec, repository);
   const argument = desktopProjectArgument + repository;
   await writeLinuxShortcut(name, profile, argument, icon, runtime && activeRuntimeFile(library));
   await launchDesktopApp([argument], runtime?.appDirectory ?? app.getAppPath(), runtime?.executable);
@@ -402,6 +454,7 @@ export async function installDesktopApp(repository: string, spec: AppRelease, op
   if (!node || !npm || !isAbsolute(node) || !isAbsolute(npm)) throw new Error("Node.js and npm are required to install this app.");
   const config: LaunchConfig = { repository, profile: repositoryProfileId(spec, repository), node, npm,
     electron: process.versions.electron ?? "", bundledNode: Boolean(toolchain),
+    iconRevision: iconRevision(await readCustomIcon(repository)),
     toolchainRevision: toolchain ? await readFile(join(toolchain, "toolchain.json"), "utf8") : undefined };
   let entry: string;
   let args: string[] = [];
@@ -410,7 +463,7 @@ export async function installDesktopApp(repository: string, spec: AppRelease, op
   } else if (process.platform === "win32" || process.platform === "linux") {
     const directory = join(library, "desktop", config.profile);
     await writeBootstrap(directory, name, config);
-    const icon = await writeProjectIcon(directory, spec);
+    const icon = await writeProjectIcon(directory, spec, repository);
     args = [directory];
     if (process.platform === "win32") {
       entry = await writeWindowsShortcut(directory, name, `"${directory}"`, repository, icon);

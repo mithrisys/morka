@@ -17,6 +17,7 @@ export type AgentPrompt = {
   historySinceSession: ChatMessage[];
   skills: string[];
   signal: AbortSignal;
+  generateProjectIcon?(prompt: unknown): Promise<void>;
   onMessage: (message: ChatMessage, append?: boolean) => void;
   storeSession: (id: string) => Promise<void>;
 };

@@ -1,5 +1,6 @@
 import { renderMarkdown } from "./markdown.js";
 import { ActivityFeed } from "./activity.js";
+import { bindProjectIconControls, iconCandidateCard } from "./project-icons.js";
 
 const preview = document.querySelector<HTMLIFrameElement>("#preview")!;
 const workspace = document.querySelector<HTMLElement>(".workspace")!;
@@ -15,6 +16,7 @@ const shadowCreate = document.querySelector<HTMLFormElement>("#shadow-create")!;
 const shadowNew = document.querySelector<HTMLButtonElement>("#shadow-new")!;
 const shadowName = document.querySelector<HTMLInputElement>("#shadow-name")!;
 const shadowWorkspace = new URLSearchParams(location.search).get("scope") === "shadow";
+if (!shadowWorkspace) bindProjectIconControls();
 const composer = document.querySelector<HTMLFormElement>("#composer")!;
 const promptInput = document.querySelector<HTMLTextAreaElement>("#prompt")!;
 const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
@@ -235,6 +237,7 @@ function showMessage(item: ChatMessage | { id: string; role: "error"; text: stri
       list.append(...item.attachments.map(attachment => attachmentChip(attachment)));
       bubble.append(list);
     }
+    if ("iconCandidate" in item && item.iconCandidate) bubble.append(iconCandidateCard(item.iconCandidate));
     bubbles.set(item.id, body);
     transcript.append(bubble);
   }
@@ -459,7 +462,7 @@ async function send(message: string, shadow?: ImportedShadow) {
     turning = true;
     feed.scrollTop = feed.scrollHeight;
     stopButton.disabled = false;
-    statusText.textContent = `Waiting for ${agentName}…`;
+    statusText.textContent = /^\/icon(?:\s|$)/i.test(message) && !shadowWorkspace ? "Generating app icon…" : `Waiting for ${agentName}…`;
     updateComposer();
     const result = await window.lab.send(id, message, model, shadow, selection, attachments().map(attachment => attachment.id));
     if ("error" in result) {

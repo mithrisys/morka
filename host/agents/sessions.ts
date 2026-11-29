@@ -16,7 +16,7 @@ import { firstWorkflow, previewFile, reviewTiming, type PreviewScenario } from "
 import { inspectScreens } from "./visual-review";
 import { AttachmentStore, type AgentAttachment } from "./attachments";
 
-type NativeSession = { id: string; cursor: number; guideTool?: boolean };
+type NativeSession = { id: string; cursor: number; guideTool?: boolean; iconTool?: boolean };
 type SavedChat = ChatSession & {
   base?: string; messages: ChatMessage[];
   native?: Record<string, NativeSession>;
@@ -34,6 +34,7 @@ type BackgroundReview = {
 };
 
 const newChatTitle = "New chat";
+export const iconCommand = /^\/icon(?:\s+|$)/i;
 export class ChatSessions {
   private active?: { id: string; controller: AbortController };
   private background?: AbortController;
@@ -47,10 +48,16 @@ export class ChatSessions {
     onLog: (text: string) => void, recheck?: boolean) => Promise<{ source: Files; built: boolean; directory?: string }>;
   private activateProject?: (project: Project, publish: Publish, signal: AbortSignal) => Promise<void>;
   private readPendingShadow?: (reference: ShadowPackageReference) => Promise<Shadow>;
+  private generateIcon?: (prompt: string, reference: string | undefined, signal: AbortSignal) => Promise<string>;
+  private proposeIcon?: (prompt: unknown, reference: string | undefined, signal: AbortSignal) => Promise<string>;
 
   setProjectPreparer(prepare: NonNullable<ChatSessions["prepareProject"]>) { this.prepareProject = prepare; }
   setProjectActivator(activate: NonNullable<ChatSessions["activateProject"]>) { this.activateProject = activate; }
   setShadowLoader(load: NonNullable<ChatSessions["readPendingShadow"]>) { this.readPendingShadow = load; }
+  setIconGenerator(generate: NonNullable<ChatSessions["generateIcon"]>, propose?: ChatSessions["proposeIcon"]) {
+    this.generateIcon = generate;
+    this.proposeIcon = propose;
+  }
 
   private constructor(
     private readonly directory: string, private root: string,
@@ -127,11 +134,12 @@ export class ChatSessions {
   async send(id: string, text: string, model: string | undefined, emit: (event: ChatEvent) => void, shadow: Shadow | undefined, selection: AgentSelection, attachmentIds: string[] = []) {
     if (this.active) throw new Error("A turn is already in progress.");
     if (shadow && this.target !== "app") throw new Error("Install Shadows from an app workspace.");
-    this.background?.abort();
     let chat = this.session(id);
     const agent = this.registry.get(selection.providerId);
     const messages = new Map<string, ChatMessage>();
     const turnId = randomUUID();
+    const iconRequest = this.target === "app" && !shadow && iconCommand.test(text.trim());
+    if (!iconRequest) this.background?.abort();
     const fullReview = this.target === "app" && (
       /^\/review(?:\s|$)/i.test(text.trim()) ||
       /^(?:please )?(?:review|check|test) (?:the |my )?(?:whole|entire) app[.!]?$/i.test(text.trim()) ||
@@ -147,7 +155,8 @@ export class ChatSessions {
     function message(item: ChatMessage, append = false) {
       const idInTurn = `${turnId}:${item.id}`;
       const previous = messages.get(idInTurn);
-      const tagged = { ...item, id: idInTurn, turnId, ...(item.role === "user" ? {} : { providerId: agent.info.id, providerName: agent.info.name }),
+      const provider = iconRequest ? { id: "image-generation", name: "Image generation" } : agent.info;
+      const tagged = { ...item, id: idInTurn, turnId, ...(item.role === "user" ? {} : { providerId: provider.id, providerName: provider.name }),
         ...(item.activity ? { activity: { ...item.activity, startedAt: previous?.activity?.startedAt ?? Date.now(),
           ...(item.activity.status !== "running" ? { completedAt: Date.now() } : {}) } } : {}) };
       messages.set(idInTurn, append ? { ...tagged, text: (messages.get(idInTurn)?.text ?? "") + tagged.text } : tagged);
@@ -157,13 +166,26 @@ export class ChatSessions {
     const { signal } = controller;
     this.active = { id, controller };
     try {
-      await this.reviewActivation?.catch(() => {});
-      if (!shadow && chat.pendingShadow) shadow = await this.readPendingShadow?.(chat.pendingShadow.package);
+      if (!iconRequest) await this.reviewActivation?.catch(() => {});
+      if (!iconRequest && !shadow && chat.pendingShadow) shadow = await this.readPendingShadow?.(chat.pendingShadow.package);
       transcript = chat.messages;
-      const attachments = await this.attachments.context([...transcript.flatMap(item => item.attachments?.map(attachment => attachment.id) ?? []), ...attachmentIds], signal);
+      const historyAttachments = iconRequest ? [] : transcript.flatMap(item => item.attachments?.map(attachment => attachment.id) ?? []);
+      const attachments = await this.attachments.context([...historyAttachments, ...attachmentIds], signal);
       const selected = attachments.filter(attachment => attachmentIds.includes(attachment.id)).map(({ path: _path, files: _files, ...attachment }) => attachment);
       chat = { ...chat, providerId: agent.info.id, title: chat.title === newChatTitle ? (text.trim() || selected.map(item => item.name).join(", ")).replace(/\s+/g, " ").slice(0, 60) : chat.title };
       message({ id: "user", role: "user", text, ...(selected.length ? { attachments: selected } : {}) });
+      if (iconRequest) {
+        if (!this.generateIcon) throw new Error("Image generation is unavailable for this app.");
+        if (selected.length > 1 || selected[0]?.kind === "folder") throw new Error("Attach at most one PNG as an icon reference.");
+        message({ id: "run", role: "activity", text: "Generating an app icon",
+          activity: { kind: "run", status: "running", title: "Generating app icon", startedAt } });
+        const iconCandidate = await this.generateIcon(text.trim().replace(iconCommand, ""), selected[0]?.id, signal);
+        signal.throwIfAborted();
+        message({ id: "icon", role: "assistant", text: "Your app icon is ready to preview.", iconCandidate });
+        outcome = "completed";
+        preparationTitle = "Icon preview ready";
+        return {};
+      }
       message({ id: "run", role: "activity", text: "Working", activity: { kind: "run", status: "running", title: "Working", startedAt } });
       chat = { ...chat, messages: [...transcript, ...messages.values()] };
       await this.update(chat);
@@ -187,11 +209,23 @@ export class ChatSessions {
       const paths = manifest ? instructionPaths(manifest) : [];
       const instructions = Object.fromEntries(paths.map(name => [name, draft.get(name)?.toString()]));
       signal.throwIfAborted();
+      let requestedIcon = false;
+      let iconPreviewed = false;
+      const generateProjectIcon = async (description: unknown) => {
+        if (requestedIcon) throw new Error("An icon has already been requested in this turn.");
+        requestedIcon = true;
+        const reference = selected.length === 1 && selected[0].kind === "file" && /\.png$/i.test(selected[0].name) ? selected[0].id : undefined;
+        const iconCandidate = await this.proposeIcon!(description, reference, signal);
+        signal.throwIfAborted();
+        iconPreviewed = true;
+        message({ id: "icon", role: "assistant", text: "Your app icon is ready to preview.", iconCandidate });
+      };
       const prompt = async (repair?: string, attempt = 0) => {
         const promptFiles = attempt ? await snapshot(workspace) : draft;
         const native = chat.native?.[agent.info.id];
         // Existing Codex threads keep their native ID and their original tool registration.
         const legacyGuides = this.target === "app" && agent.info.id === "codex" && native && !native.guideTool;
+        const iconTool = this.target === "app" && agent.info.id === "codex" && !shadow && !fullReview && !!this.proposeIcon && (!native || native.iconTool);
         return agent.connection.prompt({
         cwd: workspace, repository: this.repository, otherRepository: this.otherRepository,
         sessionId: native?.id, text: repair ?? (text || "Review the attached files and ask what the user would like to do with them."), model, effort: selection.effort, attachments,
@@ -202,8 +236,11 @@ export class ChatSessions {
         history: transcript!, historySinceSession: transcript!.slice(native?.cursor ?? 0),
         onMessage: (item, append) => { if (item.role !== "user") message(attempt ? { ...item, id: `repair-${attempt}:${item.id}` } : item, append); },
         signal,
+        ...(iconTool && !repair ? { generateProjectIcon } : {}),
         storeSession: async sessionId => {
-          chat = { ...chat, native: { ...chat.native, [agent.info.id]: { id: sessionId, cursor: 0 } } };
+          chat = { ...chat, native: { ...chat.native, [agent.info.id]: { id: sessionId, cursor: 0,
+            ...(this.target === "app" && agent.info.id === "codex" ? { guideTool: true } : {}),
+            ...(iconTool && !repair ? { iconTool: true } : {}) } } };
           await this.update(chat);
         },
       }); };
@@ -212,6 +249,11 @@ export class ChatSessions {
       finished = true;
 
       let updated = await snapshot(workspace);
+      if (iconPreviewed && digest(draft) === digest(updated)) {
+        outcome = "completed";
+        preparationTitle = "Icon preview ready";
+        return {};
+      }
       if (!fullReview && digest(current) === digest(updated)) {
         chat = { ...chat, activationFailure: undefined, pendingShadow: undefined };
         outcome = "completed";
@@ -345,7 +387,7 @@ export class ChatSessions {
           }
           if (messages.has(`${turnId}:run`)) message({ id: "run", role: "activity", text: outcome,
             activity: { kind: "run", status: outcome, title: outcome === "completed" ? preparationTitle ?? "Completed" : outcome === "stopped" ? "Stopped" : "Failed", detail: failure, startedAt, completedAt: Date.now() } });
-          const timeline = [...transcript, ...messages.values()];
+          const timeline = [...(iconRequest ? this.session(id).messages : transcript), ...messages.values()];
           const session = chat.native?.[agent.info.id];
           if (finished && session) chat = {
             ...chat, native: { ...chat.native, [agent.info.id]: { ...session, cursor: timeline.length } },
